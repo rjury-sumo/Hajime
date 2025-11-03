@@ -36,7 +36,12 @@ Hajime is a comprehensive VS Code extension that transforms the editor into a co
 - **SQLite Caching** - Local database for fast navigation and offline access
 - **Specialized Webviews** - Custom displays for dashboards (v1 & v2), searches, and generic content
 - **Rich Context Menus** - 7+ actions per item (View, Open JSON, Open in Web, Copy ID, Copy Path, Export, Refresh)
-- **Recursive Fetching** - Bulk download entire folder hierarchies
+- **Recursive Fetching** - Bulk download entire folder hierarchies with two modes:
+  - **Metadata Only Mode** - Fast fetch of folder structure and item metadata
+  - **Full Export Mode** - Complete export of all content items (searches, dashboards, etc.) to JSON files
+  - Background processing with real-time progress indicators
+  - Rate limiting (4 requests/second) for API compliance
+  - Comprehensive export report with statistics, item-by-item breakdown, and failure details
 - **Database Viewer** - SQL query interface for exploring cached content
 
 ### Users & Roles Management

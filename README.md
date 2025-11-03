@@ -187,7 +187,10 @@ Fetch and manage configuration from your Sumo Logic deployment:
 Full hierarchical tree view of your Sumo Logic content library with intelligent caching:
 - **Four Top-Level Sections** - Personal, Global, Admin Recommended, and Installed Apps
 - **Lazy Loading** - Folders load children only when expanded for fast performance
-- **Recursive Fetching** - Bulk download entire folder hierarchies
+- **Recursive Fetching** - Bulk download entire folder hierarchies with two modes:
+  - **Metadata Only** - Fast fetch of folder structure and item metadata
+  - **Full Export** - Complete export of all content items (searches, dashboards) to JSON files
+  - Comprehensive export report with statistics and item-by-item breakdown
 - **Database Viewer** - Browse library cache database with:
   - SQL query interface for exploring content
   - Pre-built queries for common operations
@@ -203,7 +206,9 @@ Full hierarchical tree view of your Sumo Logic content library with intelligent 
   - **Copy Path** - Copy full hierarchical path (e.g., `/Personal/Dashboards/MyDash`)
   - **Refresh** - Re-fetch from API to get latest changes
   - **Export to File** - Save as JSON, Markdown, or both
-  - **Fetch Recursively** - Download entire folder tree (folders only)
+  - **Fetch All Subfolders Recursively** - Download entire folder tree with two modes:
+    - Metadata only (fast)
+    - Full export with all content items exported to JSON (comprehensive)
 - **Specialized Webviews** - Click items to view formatted content:
   - **Dashboard Webview** - Shows panels, queries, variables with tables (supports v1 Reports and v2 Dashboards)
   - **Search Webview** - Displays query text, parsing mode, time range with "Open in .sumo File" button
@@ -655,12 +660,23 @@ _sourceCategory=prod
 ### Workflow 3: Bulk Content Download
 
 1. Right-click a folder in Library Explorer
-2. Select "Fetch Folder Recursively"
-3. Extension downloads entire folder tree
-4. Progress shown in status bar
-5. All content cached locally in SQLite database
-6. Browse downloaded content offline
-7. Use Database Viewer to query and analyze content
+2. Select "Fetch All Subfolders Recursively"
+3. Choose mode:
+   - **📂 Fetch Metadata Only** - Fast, just folder structure and item metadata
+   - **📥 Fetch and Export All Content** - Complete export with all content JSON files
+4. Extension processes folder tree with progress indicators
+5. In full export mode:
+   - Each content item (search, dashboard, etc.) exported as JSON
+   - Rate-limited to respect API limits (4 requests/second)
+   - Real-time progress shows current item being processed
+6. All content cached locally in SQLite database
+7. After full export, view comprehensive markdown report with:
+   - Summary statistics (folders, items, exported, failed)
+   - Complete table of all items with paths and export status
+   - Failed exports with error details
+   - Breakdown by content type
+8. Browse downloaded content offline
+9. Use Database Viewer to query and analyze content
 
 ## Keyboard Shortcuts
 

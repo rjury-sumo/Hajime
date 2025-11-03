@@ -5,6 +5,41 @@ All notable changes to the "Sumo Logic Query Language" extension will be documen
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2025-01-13
+
+### Added
+- **Enhanced Recursive Folder Fetch**: "Fetch All Subfolders Recursively" now supports two modes
+  - **📂 Fetch Metadata Only** - Fast mode that only fetches folder structure and item metadata (existing behavior)
+  - **📥 Fetch and Export All Content** - New comprehensive mode that exports all content items (searches, dashboards, etc.) to JSON files
+  - Mode selection dialog presented when command is invoked
+  - Background processing with real-time progress indicators showing current operation
+  - Rate limiting (250ms delay, ~4 req/sec) to respect API limits during bulk exports
+- **Comprehensive Export Report**: Detailed markdown report generated after full content export
+  - **Summary Section**: Statistics on folders, items, exported content, and failures
+  - **All Content Items Table**: Complete list of every processed item with:
+    - Item name, type, status (✅ Exported, 📁 Folder, ❌ Failed, 📝 Metadata)
+    - Full library path showing hierarchical location
+    - Content ID for reference
+    - Sorted by path for easy navigation
+  - **Failed Exports Section**: Detailed table of failed items with error messages
+  - **Summary by Type**: Breakdown showing counts by content type (Dashboard, Search, Folder, etc.)
+  - Export report opens in markdown editor after completion
+  - Provides complete audit trail of bulk export operations
+- **Path Tracking**: All exported items now include full library path in export statistics
+- **Error Reporting**: Failed exports tracked with detailed error messages and paths
+
+### Changed
+- Recursive folder fetch command now prompts user to choose between metadata-only or full export mode
+- Export statistics interface enhanced to track individual items with paths and statuses
+- Progress notifications now show specific item being processed during exports
+
+### Technical Details
+- Added `ExportStats` interface with comprehensive tracking (folders, items, exported, failed, paths)
+- Implemented `recursiveFetchAndExportFolder()` function for queue-based content export processing
+- Enhanced `generateExportReport()` to create verbose multi-section markdown reports
+- Reused existing `client.exportContent()` API for reliable content export jobs
+- Each exported item saved as JSON in profile's library content directory
+
 ## [0.3.0] - 2025-10-24
 
 ### Added

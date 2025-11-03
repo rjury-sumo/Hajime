@@ -511,8 +511,38 @@ export async function fetchRecursiveFolderCommand(
         return;
     }
 
+    // Ask user to choose mode
+    const mode = await vscode.window.showQuickPick(
+        [
+            {
+                label: '📂 Fetch Metadata Only',
+                description: 'Fetch folder structure and add items to library database (faster)',
+                detail: 'This will only fetch folder structures and item metadata without exporting content',
+                value: 'metadata'
+            },
+            {
+                label: '📥 Fetch and Export All Content',
+                description: 'Fetch metadata AND export all content items (searches, dashboards, etc.)',
+                detail: 'This will fetch folders and export every content item to JSON files (slower, more complete)',
+                value: 'full'
+            }
+        ],
+        {
+            title: 'Select Fetch Mode',
+            placeHolder: 'Choose how to fetch content'
+        }
+    );
+
+    if (!mode) {
+        return;
+    }
+
+    const isFullExport = mode.value === 'full';
+
     const proceed = await vscode.window.showWarningMessage(
-        `This will recursively fetch all folders and items under "${treeItem.label}". This may take some time. Continue?`,
+        isFullExport
+            ? `This will recursively fetch and export all content under "${treeItem.label}". This may take considerable time. Continue?`
+            : `This will recursively fetch all folders and items under "${treeItem.label}". This may take some time. Continue?`,
         'Yes', 'No'
     );
 
@@ -550,22 +580,50 @@ export async function fetchRecursiveFolderCommand(
         const db = createLibraryCacheDB(profileDir, treeItem.profile);
 
         try {
-            const stats = { folders: 0, items: 0, errors: 0 };
-            await recursiveFetchFolder(
-                client,
-                db,
-                profileManager,
-                treeItem.profile,
-                treeItem.contentId,
-                progress,
-                stats
-            );
+            const stats = { folders: 0, items: 0, errors: 0, exported: 0, exportErrors: 0 };
+
+            if (isFullExport) {
+                // Full export mode: fetch folders and export all content
+                await recursiveFetchAndExportFolder(
+                    client,
+                    db,
+                    profileManager,
+                    treeItem.profile,
+                    treeItem.contentId,
+                    progress,
+                    stats
+                );
+            } else {
+                // Metadata only mode: original behavior
+                await recursiveFetchFolder(
+                    client,
+                    db,
+                    profileManager,
+                    treeItem.profile,
+                    treeItem.contentId,
+                    progress,
+                    stats
+                );
+            }
 
             db.close();
 
-            vscode.window.showInformationMessage(
-                `Completed: ${stats.folders} folders, ${stats.items} items fetched. ${stats.errors} errors.`
-            );
+            // Show completion report
+            if (isFullExport) {
+                const report = generateExportReport(stats);
+                const action = await vscode.window.showInformationMessage(
+                    `Export completed! ${stats.exported} items exported, ${stats.exportErrors} failed.`,
+                    'View Report'
+                );
+
+                if (action === 'View Report') {
+                    await showExportReport(context, report);
+                }
+            } else {
+                vscode.window.showInformationMessage(
+                    `Completed: ${stats.folders} folders, ${stats.items} items fetched. ${stats.errors} errors.`
+                );
+            }
 
             // Refresh tree
             vscode.commands.executeCommand('sumologic.refreshExplorer');
@@ -673,4 +731,357 @@ async function recursiveFetchFolder(
         stats.errors++;
         console.error(`Error fetching folder ${folderId}:`, error);
     }
+}
+
+/**
+ * Statistics for export operations
+ */
+interface ExportStats {
+    folders: number;
+    items: number;
+    errors: number;
+    exported: number;
+    exportErrors: number;
+    failedItems?: Array<{ id: string; name: string; path: string; itemType: string; error: string }>;
+    allItems?: Array<{ id: string; name: string; path: string; itemType: string; status: 'metadata' | 'exported' | 'failed' | 'folder' }>;
+}
+
+/**
+ * Recursively fetch a folder and export all content items
+ */
+async function recursiveFetchAndExportFolder(
+    client: ContentClient,
+    db: LibraryCacheDB,
+    profileManager: ProfileManager,
+    profileName: string,
+    folderId: string,
+    progress: vscode.Progress<{ message?: string; increment?: number }>,
+    stats: ExportStats,
+    parentPath: string = ''
+): Promise<void> {
+    try {
+        // Fetch this folder
+        const response = await client.getFolder(folderId);
+        if (response.error || !response.data) {
+            stats.errors++;
+            return;
+        }
+
+        const folder = response.data;
+        const now = new Date().toISOString();
+        const currentPath = parentPath + '/' + folder.name;
+
+        progress.report({ message: `Fetching: ${folder.name}` });
+
+        // Cache the folder
+        db.upsertContentItem({
+            id: folder.id,
+            profile: profileName,
+            name: folder.name,
+            itemType: folder.itemType,
+            parentId: folder.parentId,
+            description: folder.description,
+            createdAt: folder.createdAt,
+            createdBy: folder.createdBy,
+            modifiedAt: folder.modifiedAt,
+            modifiedBy: folder.modifiedBy,
+            hasChildren: folder.children && folder.children.length > 0,
+            childrenFetched: true,
+            permissions: folder.permissions,
+            lastFetched: now
+        });
+
+        stats.folders++;
+
+        // Track folder in all items
+        if (!stats.allItems) {
+            stats.allItems = [];
+        }
+        stats.allItems.push({
+            id: folder.id,
+            name: folder.name,
+            path: currentPath,
+            itemType: folder.itemType,
+            status: 'folder'
+        });
+
+        // Save folder JSON
+        const contentDir = profileManager.getProfileLibraryContentDirectory(profileName);
+        if (!fs.existsSync(contentDir)) {
+            fs.mkdirSync(contentDir, { recursive: true });
+        }
+        const folderFilePath = path.join(contentDir, `${folder.id}.json`);
+        fs.writeFileSync(folderFilePath, JSON.stringify(folder, null, 2), 'utf-8');
+
+        // Process all children
+        if (folder.children && Array.isArray(folder.children)) {
+            // First, cache all children metadata
+            for (const child of folder.children) {
+                db.upsertContentItem({
+                    id: child.id,
+                    profile: profileName,
+                    name: child.name,
+                    itemType: child.itemType,
+                    parentId: folder.id,
+                    description: child.description,
+                    createdAt: child.createdAt,
+                    createdBy: child.createdBy,
+                    modifiedAt: child.modifiedAt,
+                    modifiedBy: child.modifiedBy,
+                    hasChildren: child.itemType === 'Folder' || Boolean(child.children && child.children.length > 0),
+                    childrenFetched: false,
+                    permissions: child.permissions,
+                    lastFetched: now
+                });
+
+                stats.items++;
+            }
+
+            // Now process children: export non-folders, recurse into folders
+            for (const child of folder.children) {
+                const childPath = currentPath + '/' + child.name;
+
+                if (child.itemType === 'Folder') {
+                    // Recurse into child folder
+                    await recursiveFetchAndExportFolder(
+                        client,
+                        db,
+                        profileManager,
+                        profileName,
+                        child.id,
+                        progress,
+                        stats,
+                        currentPath
+                    );
+                } else {
+                    // Export non-folder content item
+                    progress.report({ message: `Exporting: ${child.name}` });
+
+                    try {
+                        const exportResponse = await client.exportContent(child.id);
+
+                        if (exportResponse.error || !exportResponse.data) {
+                            stats.exportErrors++;
+                            if (!stats.failedItems) {
+                                stats.failedItems = [];
+                            }
+                            stats.failedItems.push({
+                                id: child.id,
+                                name: child.name,
+                                path: childPath,
+                                itemType: child.itemType,
+                                error: exportResponse.error || 'Unknown error'
+                            });
+
+                            // Track in all items as failed
+                            stats.allItems!.push({
+                                id: child.id,
+                                name: child.name,
+                                path: childPath,
+                                itemType: child.itemType,
+                                status: 'failed'
+                            });
+
+                            console.error(`Failed to export ${child.name} (${child.id}):`, exportResponse.error);
+                        } else {
+                            // Save exported content
+                            const exportFilePath = path.join(contentDir, `${child.id}.json`);
+                            fs.writeFileSync(exportFilePath, JSON.stringify(exportResponse.data, null, 2), 'utf-8');
+
+                            // Update database timestamp
+                            const item = db.getContentItem(child.id);
+                            if (item) {
+                                item.lastFetched = now;
+                                db.upsertContentItem(item);
+                            }
+
+                            stats.exported++;
+
+                            // Track in all items as exported
+                            stats.allItems!.push({
+                                id: child.id,
+                                name: child.name,
+                                path: childPath,
+                                itemType: child.itemType,
+                                status: 'exported'
+                            });
+                        }
+                    } catch (error) {
+                        stats.exportErrors++;
+                        if (!stats.failedItems) {
+                            stats.failedItems = [];
+                        }
+                        stats.failedItems.push({
+                            id: child.id,
+                            name: child.name,
+                            path: childPath,
+                            itemType: child.itemType,
+                            error: String(error)
+                        });
+
+                        // Track in all items as failed
+                        stats.allItems!.push({
+                            id: child.id,
+                            name: child.name,
+                            path: childPath,
+                            itemType: child.itemType,
+                            status: 'failed'
+                        });
+
+                        console.error(`Exception while exporting ${child.name} (${child.id}):`, error);
+                    }
+
+                    // Rate limiting: wait between exports to avoid API throttling
+                    await ContentClient.rateLimitDelay(250); // 4 requests/second
+                }
+            }
+        }
+    } catch (error) {
+        stats.errors++;
+        console.error(`Error fetching folder ${folderId}:`, error);
+    }
+}
+
+/**
+ * Generate a report from export statistics
+ */
+function generateExportReport(stats: ExportStats): string {
+    const lines: string[] = [];
+
+    lines.push('# Content Export Report');
+    lines.push('');
+    lines.push(`**Date:** ${new Date().toLocaleString()}`);
+    lines.push('');
+    lines.push('## Summary');
+    lines.push('');
+    lines.push(`- **Folders processed:** ${stats.folders}`);
+    lines.push(`- **Items discovered:** ${stats.items}`);
+    lines.push(`- **Content items exported:** ${stats.exported}`);
+    lines.push(`- **Export failures:** ${stats.exportErrors}`);
+    lines.push(`- **Folder fetch errors:** ${stats.errors}`);
+    lines.push('');
+
+    const successRate = stats.items > 0
+        ? ((stats.exported / stats.items) * 100).toFixed(1)
+        : '0.0';
+
+    lines.push('## Statistics');
+    lines.push('');
+    lines.push(`- **Success rate:** ${successRate}%`);
+    lines.push(`- **Total items processed:** ${stats.allItems?.length || 0}`);
+    lines.push('');
+
+    // All content items table
+    if (stats.allItems && stats.allItems.length > 0) {
+        lines.push('## All Content Items');
+        lines.push('');
+        lines.push(`Total items: ${stats.allItems.length}`);
+        lines.push('');
+        lines.push('| Name | Type | Status | ID | Path |');
+        lines.push('|------|------|--------|----|----|');
+
+        // Sort by path for better readability
+        const sortedItems = [...stats.allItems].sort((a, b) => a.path.localeCompare(b.path));
+
+        for (const item of sortedItems) {
+            const name = item.name.replace(/\|/g, '\\|');
+            const itemType = item.itemType.replace(/\|/g, '\\|');
+            const path = item.path.replace(/\|/g, '\\|');
+
+            // Status badge with emoji
+            let statusDisplay = '';
+            switch (item.status) {
+                case 'exported':
+                    statusDisplay = '✅ Exported';
+                    break;
+                case 'folder':
+                    statusDisplay = '📁 Folder';
+                    break;
+                case 'failed':
+                    statusDisplay = '❌ Failed';
+                    break;
+                case 'metadata':
+                    statusDisplay = '📝 Metadata';
+                    break;
+            }
+
+            lines.push(`| ${name} | ${itemType} | ${statusDisplay} | ${item.id} | ${path} |`);
+        }
+
+        lines.push('');
+    }
+
+    // Failed exports section with error details
+    if (stats.failedItems && stats.failedItems.length > 0) {
+        lines.push('## Failed Exports');
+        lines.push('');
+        lines.push(`${stats.failedItems.length} items failed to export:`);
+        lines.push('');
+        lines.push('| Name | Type | Path | ID | Error |');
+        lines.push('|------|------|------|----|-------|');
+
+        for (const item of stats.failedItems) {
+            const name = item.name.replace(/\|/g, '\\|');
+            const itemType = item.itemType.replace(/\|/g, '\\|');
+            const path = item.path.replace(/\|/g, '\\|');
+            const error = item.error.substring(0, 80).replace(/\|/g, '\\|');
+            lines.push(`| ${name} | ${itemType} | ${path} | ${item.id} | ${error} |`);
+        }
+
+        lines.push('');
+    }
+
+    // Summary by type
+    if (stats.allItems && stats.allItems.length > 0) {
+        lines.push('## Summary by Type');
+        lines.push('');
+
+        // Count by item type
+        const typeCounts = new Map<string, { total: number; exported: number; failed: number; folder: number }>();
+
+        for (const item of stats.allItems) {
+            if (!typeCounts.has(item.itemType)) {
+                typeCounts.set(item.itemType, { total: 0, exported: 0, failed: 0, folder: 0 });
+            }
+            const counts = typeCounts.get(item.itemType)!;
+            counts.total++;
+
+            switch (item.status) {
+                case 'exported':
+                    counts.exported++;
+                    break;
+                case 'failed':
+                    counts.failed++;
+                    break;
+                case 'folder':
+                    counts.folder++;
+                    break;
+            }
+        }
+
+        lines.push('| Type | Total | Exported | Failed | Folders |');
+        lines.push('|------|-------|----------|--------|---------|');
+
+        // Sort by type name
+        const sortedTypes = Array.from(typeCounts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+
+        for (const [type, counts] of sortedTypes) {
+            lines.push(`| ${type} | ${counts.total} | ${counts.exported} | ${counts.failed} | ${counts.folder} |`);
+        }
+
+        lines.push('');
+    }
+
+    return lines.join('\n');
+}
+
+/**
+ * Show export report in a new editor
+ */
+async function showExportReport(context: vscode.ExtensionContext, report: string): Promise<void> {
+    const doc = await vscode.workspace.openTextDocument({
+        content: report,
+        language: 'markdown'
+    });
+    await vscode.window.showTextDocument(doc, { preview: false });
 }

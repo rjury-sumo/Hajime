@@ -184,6 +184,7 @@ export class DatabaseWebviewProvider {
                     name: row.name,
                     itemType: row.itemType,
                     parentId: row.parentId,
+                    path: row.path,  // Include path field
                     description: row.description,
                     createdAt: row.createdAt,
                     createdBy: row.createdBy,
@@ -216,6 +217,7 @@ export class DatabaseWebviewProvider {
             name: row.name,
             itemType: row.itemType,
             parentId: row.parentId,
+            path: row.path,
             description: row.description,
             createdAt: row.createdAt,
             createdBy: row.createdBy,
@@ -493,7 +495,7 @@ export class DatabaseWebviewProvider {
 <body>
     <div class="controls">
         <div class="control-row">
-            <input type="text" id="searchInput" placeholder="Search by name, ID, or description..." />
+            <input type="text" id="searchInput" placeholder="Search by name, ID, path, or description..." />
             <button onclick="clearSearch()">Clear</button>
             <button onclick="exportToCSV()">Export CSV</button>
             <button onclick="refreshData()">Refresh</button>
@@ -512,6 +514,23 @@ export class DatabaseWebviewProvider {
                 <option value="all">All</option>
             </select>
         </div>
+        <div class="control-row">
+            <label>Show columns:</label>
+            <label><input type="checkbox" id="col-name" checked onchange="toggleColumn('name')"> Name</label>
+            <label><input type="checkbox" id="col-itemType" checked onchange="toggleColumn('itemType')"> Type</label>
+            <label><input type="checkbox" id="col-path" checked onchange="toggleColumn('path')"> Path</label>
+            <label><input type="checkbox" id="col-formattedId" checked onchange="toggleColumn('formattedId')"> ID</label>
+            <label><input type="checkbox" id="col-modifiedAt" checked onchange="toggleColumn('modifiedAt')"> Modified</label>
+            <label><input type="checkbox" id="col-createdBy" checked onchange="toggleColumn('createdBy')"> Created By</label>
+            <label><input type="checkbox" id="col-description" checked onchange="toggleColumn('description')"> Description</label>
+            <label><input type="checkbox" id="col-parentId" onchange="toggleColumn('parentId')"> Parent ID</label>
+            <label><input type="checkbox" id="col-createdAt" onchange="toggleColumn('createdAt')"> Created</label>
+            <label><input type="checkbox" id="col-modifiedBy" onchange="toggleColumn('modifiedBy')"> Modified By</label>
+            <label><input type="checkbox" id="col-hasChildren" onchange="toggleColumn('hasChildren')"> Has Children</label>
+            <label><input type="checkbox" id="col-childrenFetched" onchange="toggleColumn('childrenFetched')"> Children Fetched</label>
+            <label><input type="checkbox" id="col-permissions" onchange="toggleColumn('permissions')"> Permissions</label>
+            <label><input type="checkbox" id="col-lastFetched" onchange="toggleColumn('lastFetched')"> Last Fetched</label>
+        </div>
     </div>
 
     <div class="stats" id="stats"></div>
@@ -519,18 +538,26 @@ export class DatabaseWebviewProvider {
     <div class="table-container">
         <table id="dataTable">
             <thead>
-                <tr>
-                    <th onclick="sortTable('name')">Name</th>
-                    <th onclick="sortTable('itemType')">Type</th>
-                    <th onclick="sortTable('formattedId')">ID</th>
-                    <th onclick="sortTable('modifiedAt')">Modified</th>
-                    <th onclick="sortTable('createdBy')">Created By</th>
-                    <th>Description</th>
-                    <th>Actions</th>
+                <tr id="tableHeader">
+                    <th data-col="name" onclick="sortTable('name')">Name</th>
+                    <th data-col="itemType" onclick="sortTable('itemType')">Type</th>
+                    <th data-col="path" onclick="sortTable('path')">Path</th>
+                    <th data-col="formattedId" onclick="sortTable('formattedId')">ID</th>
+                    <th data-col="modifiedAt" onclick="sortTable('modifiedAt')">Modified</th>
+                    <th data-col="createdBy" onclick="sortTable('createdBy')">Created By</th>
+                    <th data-col="description">Description</th>
+                    <th data-col="parentId" style="display: none;" onclick="sortTable('parentId')">Parent ID</th>
+                    <th data-col="createdAt" style="display: none;" onclick="sortTable('createdAt')">Created</th>
+                    <th data-col="modifiedBy" style="display: none;" onclick="sortTable('modifiedBy')">Modified By</th>
+                    <th data-col="hasChildren" style="display: none;" onclick="sortTable('hasChildren')">Has Children</th>
+                    <th data-col="childrenFetched" style="display: none;" onclick="sortTable('childrenFetched')">Children Fetched</th>
+                    <th data-col="permissions" style="display: none;">Permissions</th>
+                    <th data-col="lastFetched" style="display: none;" onclick="sortTable('lastFetched')">Last Fetched</th>
+                    <th data-col="actions">Actions</th>
                 </tr>
             </thead>
             <tbody id="tableBody">
-                <tr><td colspan="7" class="no-data">Loading...</td></tr>
+                <tr><td colspan="15" class="no-data">Loading...</td></tr>
             </tbody>
         </table>
     </div>
@@ -607,6 +634,7 @@ export class DatabaseWebviewProvider {
                 const matchesSearch = !searchText ||
                     item.name.toLowerCase().includes(searchText) ||
                     item.formattedId.toLowerCase().includes(searchText) ||
+                    (item.path || '').toLowerCase().includes(searchText) ||
                     (item.description || '').toLowerCase().includes(searchText);
 
                 const matchesType = !typeFilter || item.itemType === typeFilter;
@@ -666,9 +694,15 @@ export class DatabaseWebviewProvider {
 
             tbody.innerHTML = pageData.map(item => {
                 const modifiedDate = item.modifiedAt ? new Date(item.modifiedAt).toLocaleDateString() : '-';
+                const createdDate = item.createdAt ? new Date(item.createdAt).toLocaleDateString() : '-';
+                const lastFetchedDate = item.lastFetched ? new Date(item.lastFetched).toLocaleString() : '-';
                 // Use email if available, otherwise fall back to user ID
                 const createdBy = item.createdByEmail || item.createdBy || '-';
+                const modifiedBy = item.modifiedBy || '-';
                 const description = item.description || '';
+                const itemPath = item.path || '';
+                const parentId = item.parentId || '-';
+                const permissions = item.permissions ? JSON.stringify(item.permissions) : '-';
 
                 // Add "Open" link for Folders to open in Sumo Logic web UI
                 const actions = item.itemType === 'Folder'
@@ -677,13 +711,21 @@ export class DatabaseWebviewProvider {
 
                 return \`
                     <tr>
-                        <td>\${escapeHtml(item.name)}</td>
-                        <td><span class="badge">\${escapeHtml(item.itemType)}</span></td>
-                        <td><code>\${escapeHtml(item.formattedId)}</code></td>
-                        <td>\${modifiedDate}</td>
-                        <td class="truncate" title="\${escapeHtml(createdBy)}">\${escapeHtml(createdBy)}</td>
-                        <td class="truncate" title="\${escapeHtml(description)}">\${escapeHtml(description)}</td>
-                        <td>
+                        <td data-col="name">\${escapeHtml(item.name)}</td>
+                        <td data-col="itemType"><span class="badge">\${escapeHtml(item.itemType)}</span></td>
+                        <td data-col="path" class="truncate" title="\${escapeHtml(itemPath)}"><code>\${escapeHtml(itemPath)}</code></td>
+                        <td data-col="formattedId"><code>\${escapeHtml(item.formattedId)}</code></td>
+                        <td data-col="modifiedAt">\${modifiedDate}</td>
+                        <td data-col="createdBy" class="truncate" title="\${escapeHtml(createdBy)}">\${escapeHtml(createdBy)}</td>
+                        <td data-col="description" class="truncate" title="\${escapeHtml(description)}">\${escapeHtml(description)}</td>
+                        <td data-col="parentId" style="display: none;"><code>\${escapeHtml(parentId)}</code></td>
+                        <td data-col="createdAt" style="display: none;">\${createdDate}</td>
+                        <td data-col="modifiedBy" style="display: none;" class="truncate" title="\${escapeHtml(modifiedBy)}">\${escapeHtml(modifiedBy)}</td>
+                        <td data-col="hasChildren" style="display: none;">\${item.hasChildren ? 'Yes' : 'No'}</td>
+                        <td data-col="childrenFetched" style="display: none;">\${item.childrenFetched ? 'Yes' : 'No'}</td>
+                        <td data-col="permissions" style="display: none;" class="truncate" title="\${escapeHtml(permissions)}">\${escapeHtml(permissions)}</td>
+                        <td data-col="lastFetched" style="display: none;">\${lastFetchedDate}</td>
+                        <td data-col="actions">
                             \${actions}
                         </td>
                     </tr>
@@ -783,6 +825,23 @@ export class DatabaseWebviewProvider {
             vscode.postMessage({
                 type: 'openInWeb',
                 contentId: contentId
+            });
+        }
+
+        function toggleColumn(colName) {
+            const checkbox = document.getElementById('col-' + colName);
+            const isVisible = checkbox.checked;
+
+            // Toggle header
+            const headers = document.querySelectorAll('th[data-col="' + colName + '"]');
+            headers.forEach(header => {
+                header.style.display = isVisible ? '' : 'none';
+            });
+
+            // Toggle cells
+            const cells = document.querySelectorAll('td[data-col="' + colName + '"]');
+            cells.forEach(cell => {
+                cell.style.display = isVisible ? '' : 'none';
             });
         }
 

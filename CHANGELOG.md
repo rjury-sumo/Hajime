@@ -5,6 +5,47 @@ All notable changes to the "Sumo Logic Query Language" extension will be documen
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.3.2] - 2025-11-04
+
+### Added
+- **Library Database Schema v2 - Path Column**: Enhanced library cache database with automatic schema migration system
+  - Added `path` column storing full hierarchical paths (e.g., `/Personal/Dashboards/MyDashboard`)
+  - Automatic migration from v1 to v2 schema on first database open
+  - Migration populates paths for existing items using iterative parent-chain resolution
+  - New path-based query methods: `getItemsByPathPrefix()`, `getItemByPath()`, `searchByPath()`, `getItemsByDepth()`
+  - Database webview now displays path column with sortable/filterable paths
+  - Replaces O(depth) recursive `getContentPath()` traversals with O(1) direct path lookups
+  - Migration manager with version tracking for future schema updates
+  - Orphaned items (missing parents) automatically moved to `/Orphaned/` path
+- **Database Webview Enhancements**: Improved column management and filtering
+  - Added column visibility toggles to show/hide: Parent ID, Created At, Modified By, Has Children, Children Fetched, Permissions, Last Fetched
+  - Default view shows: Name, Type, Path, ID, Modified, Created By, Description, Actions
+  - All schema fields now queryable and displayable
+  - Search filter now includes path field (search by name, ID, path, or description)
+  - Fixed missing path field in user database JOIN query results
+
+### Fixed
+- **Library Explorer - Special Node Commands**: Fixed HTTP 400 error "Object ID must be a valid hexadecimal string" when using right-click commands on special top-level nodes (Installed Apps, Personal, Global, Global (isAdminMode), Admin Recommended)
+  - Commands now detect when special nodes only have alias IDs (Global nodes) vs having both alias and hex IDs (Installed Apps, Personal, Admin Recommended)
+  - Added `getActualContentId()` helper function to look up valid hex IDs from database for special nodes that have them
+  - All commands now validate resolved IDs and show user-friendly messages instead of API errors
+  - Updated commands: View Details, Open in Web, Open JSON, Export to File, View Library Content
+  - Global nodes that haven't been expanded now prompt user to expand them first
+- **Recursive Export for Special Nodes**: Fixed recursive folder export failing with 0 items for special top-level nodes
+  - Recursive export functions now use cached data when available instead of attempting API calls with alias IDs
+  - Both metadata-only and full content export modes now work correctly for Installed Apps and other special folders
+- **Library Explorer - Nodes Disappearing After Export**: Fixed issue where expanded folders would disappear from tree view after running recursive export
+  - Recursive functions now only update cache when fetching fresh data from API
+  - Previously cached nodes with `childrenFetched=true` are no longer overwritten with incorrect state
+  - Tree view state is now preserved correctly during bulk operations
+- **Library Explorer - Inconsistent Child Counts**: Fixed cache corruption causing varying child counts for special nodes (e.g., Personal folder showing 48, then 47, then 50 children)
+  - Added `deleteChildren()` method to clean up old children before caching fresh data
+  - Children are now deleted and re-inserted atomically when refreshing a folder
+  - Fixed duplicate hex ID entries for special nodes incorrectly claiming `childrenFetched=true` when children are stored under alias ID
+  - Hex ID duplicate entries now correctly set `childrenFetched=false` and `hasChildren=false`
+
 ## [0.3.1] - 2025-01-13
 
 ### Added

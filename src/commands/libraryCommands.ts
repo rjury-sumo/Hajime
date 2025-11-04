@@ -71,8 +71,22 @@ export async function openLibraryNodeInWebCommand(
         return;
     }
 
+    // Resolve alias to actual hex ID if needed
+    const actualContentId = await getActualContentId(context, treeItem.profile, treeItem.contentId);
+
+    // Check if we still have an alias (means Global node with no hex ID)
+    const specialNodes = ['personal', 'global', 'global_admin', 'adminRecommended', 'installedApps'];
+    const hexIdPattern = /^[0-9A-Fa-f]{16}$/;
+
+    if (specialNodes.includes(actualContentId) || !hexIdPattern.test(actualContentId)) {
+        vscode.window.showWarningMessage(
+            `Cannot open ${treeItem.label} in web UI. This is a special library node that doesn't have a direct web URL.`
+        );
+        return;
+    }
+
     // Convert hex ID to decimal for web UI
-    const decimalId = hexToDecimal(treeItem.contentId);
+    const decimalId = hexToDecimal(actualContentId);
 
     // Get instance name
     const instanceName = await profileManager.getInstanceName(profile);
@@ -139,6 +153,61 @@ async function refreshSpecialTopLevelNode(
         // Trigger tree refresh
         vscode.commands.executeCommand('sumologic.refreshExplorer');
         vscode.window.showInformationMessage(`${treeItem.label} will be refreshed on next expand`);
+    } finally {
+        db.close();
+    }
+}
+
+/**
+ * Get the actual hex ID for a content item, resolving aliases if needed
+ */
+async function getActualContentId(
+    context: vscode.ExtensionContext,
+    profileName: string,
+    contentId: string
+): Promise<string> {
+    const specialNodes = ['personal', 'global', 'global_admin', 'adminRecommended', 'installedApps'];
+
+    // If not a special alias, return as-is
+    if (!specialNodes.includes(contentId)) {
+        return contentId;
+    }
+
+    // Look up the actual ID from the database
+    const profileManager = new ProfileManager(context);
+    const profileDir = profileManager.getProfileDirectory(profileName);
+    const db = createLibraryCacheDB(profileDir, profileName);
+
+    try {
+        const item = db.getContentItem(contentId);
+        if (!item) {
+            throw new Error(`Content item not found for ${contentId}`);
+        }
+
+        // For special nodes, we need to find the entry with a valid hex ID
+        // The database might have both the alias entry and the actual ID entry
+        // We need the one with a hex ID (16 hex characters)
+        const hexIdPattern = /^[0-9A-Fa-f]{16}$/;
+
+        if (hexIdPattern.test(item.id)) {
+            return item.id;
+        }
+
+        // If the stored ID is still an alias, try to find a sibling entry with the same name
+        // that has a hex ID (this handles the dual-entry scenario)
+        const allItems = db.getAllContentItems();
+        const matchingItem = allItems.find(i =>
+            i.name === item.name &&
+            i.profile === profileName &&
+            hexIdPattern.test(i.id)
+        );
+
+        if (matchingItem) {
+            return matchingItem.id;
+        }
+
+        // Fall back to the original ID if we can't find a hex ID
+        return item.id;
     } finally {
         db.close();
     }
@@ -299,10 +368,24 @@ export async function viewLibraryNodeDetailsCommand(
     context: vscode.ExtensionContext,
     treeItem: LibraryTreeItem
 ): Promise<void> {
+    // Resolve alias to actual hex ID if needed
+    const actualContentId = await getActualContentId(context, treeItem.profile, treeItem.contentId);
+
+    // Check if we still have an alias (means Global node with no hex ID)
+    const specialNodes = ['personal', 'global', 'global_admin', 'adminRecommended', 'installedApps'];
+    const hexIdPattern = /^[0-9A-Fa-f]{16}$/;
+
+    if (specialNodes.includes(actualContentId) || !hexIdPattern.test(actualContentId)) {
+        vscode.window.showWarningMessage(
+            `${treeItem.label} has not been fetched yet. Please expand the node first to fetch its contents.`
+        );
+        return;
+    }
+
     // Use the new webview provider to show library node details
     const { LibraryNodeDetailsWebviewProvider } = await import('../views/libraryNodeDetailsWebview');
     const provider = new LibraryNodeDetailsWebviewProvider(vscode.Uri.file(context.extensionPath), context);
-    await provider.show(treeItem.profile, treeItem.contentId, treeItem.label);
+    await provider.show(treeItem.profile, actualContentId, treeItem.label);
 }
 
 /**
@@ -314,10 +397,33 @@ export async function openLibraryNodeJsonCommand(
 ): Promise<void> {
     const profileManager = new ProfileManager(context);
     const contentDir = profileManager.getProfileLibraryContentDirectory(treeItem.profile);
-    const filePath = path.join(contentDir, `${treeItem.contentId}.json`);
+
+    // For special nodes, try using the original ID first (might be cached with alias)
+    const specialNodes = ['personal', 'global', 'global_admin', 'adminRecommended', 'installedApps'];
+    const isSpecialNode = specialNodes.includes(treeItem.contentId);
+
+    let filePath = path.join(contentDir, `${treeItem.contentId}.json`);
+
+    // If special node file doesn't exist with alias, try resolving to hex ID
+    if (isSpecialNode && !fs.existsSync(filePath)) {
+        const actualContentId = await getActualContentId(context, treeItem.profile, treeItem.contentId);
+        filePath = path.join(contentDir, `${actualContentId}.json`);
+    }
 
     // Check if cached
     if (!fs.existsSync(filePath)) {
+        // Check if this is a special node that can't be fetched directly
+        const hexIdPattern = /^[0-9A-Fa-f]{16}$/;
+        if (isSpecialNode) {
+            const actualContentId = await getActualContentId(context, treeItem.profile, treeItem.contentId);
+            if (!hexIdPattern.test(actualContentId)) {
+                vscode.window.showWarningMessage(
+                    `${treeItem.label} has not been fetched yet. Please expand the node first to fetch its contents.`
+                );
+                return;
+            }
+        }
+
         const answer = await vscode.window.showInformationMessage(
             'Content not yet cached. Fetch it now?',
             'Yes', 'No'
@@ -354,6 +460,36 @@ export async function exportLibraryNodeToFileCommand(
     context: vscode.ExtensionContext,
     treeItem: LibraryTreeItem
 ): Promise<void> {
+    // Check if this is a special node
+    const specialNodes = ['personal', 'global', 'global_admin', 'adminRecommended', 'installedApps'];
+    const isSpecialNode = specialNodes.includes(treeItem.contentId);
+
+    // For special nodes, check if they've been fetched first
+    const profileManager = new ProfileManager(context);
+    const contentDir = profileManager.getProfileLibraryContentDirectory(treeItem.profile);
+    const aliasFilePath = path.join(contentDir, `${treeItem.contentId}.json`);
+
+    let actualContentId = treeItem.contentId;
+
+    if (isSpecialNode && !fs.existsSync(aliasFilePath)) {
+        // Try to resolve to hex ID
+        actualContentId = await getActualContentId(context, treeItem.profile, treeItem.contentId);
+        const hexIdPattern = /^[0-9A-Fa-f]{16}$/;
+
+        if (!hexIdPattern.test(actualContentId)) {
+            vscode.window.showWarningMessage(
+                `${treeItem.label} has not been fetched yet. Please expand the node first to fetch its contents.`
+            );
+            return;
+        }
+    } else if (isSpecialNode) {
+        // Use the alias ID since file exists with that name
+        actualContentId = treeItem.contentId;
+    } else {
+        // Regular node - resolve alias if needed
+        actualContentId = await getActualContentId(context, treeItem.profile, treeItem.contentId);
+    }
+
     // Ask user for export format
     const format = await vscode.window.showQuickPick(['JSON', 'Markdown', 'Both'], {
         title: 'Select export format',
@@ -384,9 +520,7 @@ export async function exportLibraryNodeToFileCommand(
         title: `Exporting ${treeItem.label}...`,
         cancellable: false
     }, async () => {
-        const profileManager = new ProfileManager(context);
-        const contentDir = profileManager.getProfileLibraryContentDirectory(treeItem.profile);
-        const filePath = path.join(contentDir, `${treeItem.contentId}.json`);
+        const filePath = path.join(contentDir, `${actualContentId}.json`);
 
         // Ensure content is cached
         if (!fs.existsSync(filePath)) {
@@ -647,69 +781,112 @@ async function recursiveFetchFolder(
     stats: { folders: number; items: number; errors: number }
 ): Promise<void> {
     try {
-        // Fetch this folder
-        const response = await client.getFolder(folderId);
-        if (response.error || !response.data) {
-            stats.errors++;
-            return;
-        }
+        // Check if this is already cached and has children
+        const cachedItem = db.getContentItem(folderId);
+        let folder: any;
+        let now = new Date().toISOString();
 
-        const folder = response.data;
-        const now = new Date().toISOString();
-
-        progress.report({ message: `Fetching: ${folder.name}` });
-
-        // Cache the folder
-        db.upsertContentItem({
-            id: folder.id,
-            profile: profileName,
-            name: folder.name,
-            itemType: folder.itemType,
-            parentId: folder.parentId,
-            description: folder.description,
-            createdAt: folder.createdAt,
-            createdBy: folder.createdBy,
-            modifiedAt: folder.modifiedAt,
-            modifiedBy: folder.modifiedBy,
-            hasChildren: folder.children && folder.children.length > 0,
-            childrenFetched: true,
-            permissions: folder.permissions,
-            lastFetched: now
-        });
-
-        stats.folders++;
-
-        // Cache all children
-        if (folder.children && Array.isArray(folder.children)) {
-            for (const child of folder.children) {
-                db.upsertContentItem({
+        if (cachedItem && cachedItem.childrenFetched) {
+            // Use cached data - don't fetch from API
+            console.log(`[recursiveFetchFolder] Using cached data for: ${folderId}`);
+            folder = {
+                id: folderId,
+                name: cachedItem.name,
+                itemType: cachedItem.itemType,
+                parentId: cachedItem.parentId,
+                description: cachedItem.description,
+                createdAt: cachedItem.createdAt,
+                createdBy: cachedItem.createdBy,
+                modifiedAt: cachedItem.modifiedAt,
+                modifiedBy: cachedItem.modifiedBy,
+                permissions: cachedItem.permissions,
+                // Get children from database
+                children: db.getChildren(folderId).map(child => ({
                     id: child.id,
-                    profile: profileName,
                     name: child.name,
                     itemType: child.itemType,
-                    parentId: folder.id,
                     description: child.description,
                     createdAt: child.createdAt,
                     createdBy: child.createdBy,
                     modifiedAt: child.modifiedAt,
                     modifiedBy: child.modifiedBy,
-                    hasChildren: child.itemType === 'Folder' || Boolean(child.children && child.children.length > 0),
-                    childrenFetched: false,
-                    permissions: child.permissions,
-                    lastFetched: now
-                });
+                    permissions: child.permissions
+                }))
+            };
+        } else {
+            // Fetch this folder from API
+            const response = await client.getFolder(folderId);
+            if (response.error || !response.data) {
+                stats.errors++;
+                return;
+            }
+            folder = response.data;
+        }
 
-                stats.items++;
+        progress.report({ message: `Fetching: ${folder.name}` });
+
+        // Only cache if we fetched from API (not from cache)
+        if (!cachedItem || !cachedItem.childrenFetched) {
+            // Cache the folder
+            db.upsertContentItem({
+                id: folder.id,
+                profile: profileName,
+                name: folder.name,
+                itemType: folder.itemType,
+                parentId: folder.parentId,
+                description: folder.description,
+                createdAt: folder.createdAt,
+                createdBy: folder.createdBy,
+                modifiedAt: folder.modifiedAt,
+                modifiedBy: folder.modifiedBy,
+                hasChildren: folder.children && folder.children.length > 0,
+                childrenFetched: true,
+                permissions: folder.permissions,
+                lastFetched: now
+            });
+
+            // Cache all children
+            if (folder.children && Array.isArray(folder.children)) {
+                for (const child of folder.children) {
+                    db.upsertContentItem({
+                        id: child.id,
+                        profile: profileName,
+                        name: child.name,
+                        itemType: child.itemType,
+                        parentId: folder.id,
+                        description: child.description,
+                        createdAt: child.createdAt,
+                        createdBy: child.createdBy,
+                        modifiedAt: child.modifiedAt,
+                        modifiedBy: child.modifiedBy,
+                        hasChildren: child.itemType === 'Folder' || Boolean(child.children && child.children.length > 0),
+                        childrenFetched: false,
+                        permissions: child.permissions,
+                        lastFetched: now
+                    });
+
+                    stats.items++;
+                }
+            }
+
+            // Save JSON
+            const contentDir = profileManager.getProfileLibraryContentDirectory(profileName);
+            if (!fs.existsSync(contentDir)) {
+                fs.mkdirSync(contentDir, { recursive: true });
+            }
+            const filePath = path.join(contentDir, `${folder.id}.json`);
+            fs.writeFileSync(filePath, JSON.stringify(folder, null, 2), 'utf-8');
+        }
+
+        stats.folders++;
+
+        // Count children (even if using cached data)
+        if (folder.children && Array.isArray(folder.children)) {
+            if (cachedItem && cachedItem.childrenFetched) {
+                // Using cached data - children already counted
+                stats.items += folder.children.length;
             }
         }
-
-        // Save JSON
-        const contentDir = profileManager.getProfileLibraryContentDirectory(profileName);
-        if (!fs.existsSync(contentDir)) {
-            fs.mkdirSync(contentDir, { recursive: true });
-        }
-        const filePath = path.join(contentDir, `${folder.id}.json`);
-        fs.writeFileSync(filePath, JSON.stringify(folder, null, 2), 'utf-8');
 
         // Recursively fetch child folders
         if (folder.children && Array.isArray(folder.children)) {
@@ -760,38 +937,116 @@ async function recursiveFetchAndExportFolder(
     parentPath: string = ''
 ): Promise<void> {
     try {
-        // Fetch this folder
-        const response = await client.getFolder(folderId);
-        if (response.error || !response.data) {
-            stats.errors++;
-            return;
+        // Check if this is already cached and has children
+        const cachedItem = db.getContentItem(folderId);
+        let folder: any;
+        let now = new Date().toISOString();
+
+        if (cachedItem && cachedItem.childrenFetched) {
+            // Use cached data - don't fetch from API
+            console.log(`[recursiveFetchAndExportFolder] Using cached data for: ${folderId}`);
+            folder = {
+                id: folderId,
+                name: cachedItem.name,
+                itemType: cachedItem.itemType,
+                parentId: cachedItem.parentId,
+                description: cachedItem.description,
+                createdAt: cachedItem.createdAt,
+                createdBy: cachedItem.createdBy,
+                modifiedAt: cachedItem.modifiedAt,
+                modifiedBy: cachedItem.modifiedBy,
+                permissions: cachedItem.permissions,
+                // Get children from database
+                children: db.getChildren(folderId).map(child => ({
+                    id: child.id,
+                    name: child.name,
+                    itemType: child.itemType,
+                    description: child.description,
+                    createdAt: child.createdAt,
+                    createdBy: child.createdBy,
+                    modifiedAt: child.modifiedAt,
+                    modifiedBy: child.modifiedBy,
+                    permissions: child.permissions
+                }))
+            };
+        } else {
+            // Fetch this folder from API
+            const response = await client.getFolder(folderId);
+            if (response.error || !response.data) {
+                stats.errors++;
+                return;
+            }
+            folder = response.data;
         }
 
-        const folder = response.data;
-        const now = new Date().toISOString();
         const currentPath = parentPath + '/' + folder.name;
 
         progress.report({ message: `Fetching: ${folder.name}` });
 
-        // Cache the folder
-        db.upsertContentItem({
-            id: folder.id,
-            profile: profileName,
-            name: folder.name,
-            itemType: folder.itemType,
-            parentId: folder.parentId,
-            description: folder.description,
-            createdAt: folder.createdAt,
-            createdBy: folder.createdBy,
-            modifiedAt: folder.modifiedAt,
-            modifiedBy: folder.modifiedBy,
-            hasChildren: folder.children && folder.children.length > 0,
-            childrenFetched: true,
-            permissions: folder.permissions,
-            lastFetched: now
-        });
+        // Get content directory for saving files
+        const contentDir = profileManager.getProfileLibraryContentDirectory(profileName);
+        if (!fs.existsSync(contentDir)) {
+            fs.mkdirSync(contentDir, { recursive: true });
+        }
+
+        // Only cache if we fetched from API (not from cache)
+        if (!cachedItem || !cachedItem.childrenFetched) {
+            // Cache the folder
+            db.upsertContentItem({
+                id: folder.id,
+                profile: profileName,
+                name: folder.name,
+                itemType: folder.itemType,
+                parentId: folder.parentId,
+                description: folder.description,
+                createdAt: folder.createdAt,
+                createdBy: folder.createdBy,
+                modifiedAt: folder.modifiedAt,
+                modifiedBy: folder.modifiedBy,
+                hasChildren: folder.children && folder.children.length > 0,
+                childrenFetched: true,
+                permissions: folder.permissions,
+                lastFetched: now
+            });
+
+            // Cache all children metadata
+            if (folder.children && Array.isArray(folder.children)) {
+                for (const child of folder.children) {
+                    db.upsertContentItem({
+                        id: child.id,
+                        profile: profileName,
+                        name: child.name,
+                        itemType: child.itemType,
+                        parentId: folder.id,
+                        description: child.description,
+                        createdAt: child.createdAt,
+                        createdBy: child.createdBy,
+                        modifiedAt: child.modifiedAt,
+                        modifiedBy: child.modifiedBy,
+                        hasChildren: child.itemType === 'Folder' || Boolean(child.children && child.children.length > 0),
+                        childrenFetched: false,
+                        permissions: child.permissions,
+                        lastFetched: now
+                    });
+
+                    stats.items++;
+                }
+            }
+
+            // Save folder JSON
+            const folderFilePath = path.join(contentDir, `${folder.id}.json`);
+            fs.writeFileSync(folderFilePath, JSON.stringify(folder, null, 2), 'utf-8');
+        }
 
         stats.folders++;
+
+        // Count children (even if using cached data)
+        if (folder.children && Array.isArray(folder.children)) {
+            if (cachedItem && cachedItem.childrenFetched) {
+                // Using cached data - children already counted
+                stats.items += folder.children.length;
+            }
+        }
 
         // Track folder in all items
         if (!stats.allItems) {
@@ -805,38 +1060,8 @@ async function recursiveFetchAndExportFolder(
             status: 'folder'
         });
 
-        // Save folder JSON
-        const contentDir = profileManager.getProfileLibraryContentDirectory(profileName);
-        if (!fs.existsSync(contentDir)) {
-            fs.mkdirSync(contentDir, { recursive: true });
-        }
-        const folderFilePath = path.join(contentDir, `${folder.id}.json`);
-        fs.writeFileSync(folderFilePath, JSON.stringify(folder, null, 2), 'utf-8');
-
         // Process all children
         if (folder.children && Array.isArray(folder.children)) {
-            // First, cache all children metadata
-            for (const child of folder.children) {
-                db.upsertContentItem({
-                    id: child.id,
-                    profile: profileName,
-                    name: child.name,
-                    itemType: child.itemType,
-                    parentId: folder.id,
-                    description: child.description,
-                    createdAt: child.createdAt,
-                    createdBy: child.createdBy,
-                    modifiedAt: child.modifiedAt,
-                    modifiedBy: child.modifiedBy,
-                    hasChildren: child.itemType === 'Folder' || Boolean(child.children && child.children.length > 0),
-                    childrenFetched: false,
-                    permissions: child.permissions,
-                    lastFetched: now
-                });
-
-                stats.items++;
-            }
-
             // Now process children: export non-folders, recurse into folders
             for (const child of folder.children) {
                 const childPath = currentPath + '/' + child.name;

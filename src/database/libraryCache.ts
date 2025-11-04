@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import * as path from 'path';
 import * as fs from 'fs';
+import { MigrationManager } from './migrationManager';
 
 /**
  * Content item structure for library cache
@@ -11,6 +12,7 @@ export interface ContentItem {
     name: string;
     itemType: string;            // Folder, Dashboard, Search, etc.
     parentId: string;            // Parent content ID (0000000000000000 for root)
+    path?: string;               // Full hierarchical path (e.g., "/Personal/Dashboards/MyDash")
     description?: string;
     createdAt?: string;
     createdBy?: string;
@@ -48,6 +50,10 @@ export class LibraryCacheDB {
 
         // Initialize schema
         this.initializeSchema();
+
+        // Run migrations to bring database to latest version
+        const migrationManager = new MigrationManager(this.db);
+        migrationManager.migrate();
     }
 
     /**
@@ -82,13 +88,18 @@ export class LibraryCacheDB {
      * Insert or update a content item in the cache
      */
     upsertContentItem(item: ContentItem): void {
+        // Calculate path if not provided
+        if (!item.path) {
+            item.path = this.calculatePath(item);
+        }
+
         const stmt = this.db.prepare(`
             INSERT INTO content_items (
-                id, profile, name, itemType, parentId, description,
+                id, profile, name, itemType, parentId, path, description,
                 createdAt, createdBy, modifiedAt, modifiedBy,
                 hasChildren, childrenFetched, permissions, lastFetched
             ) VALUES (
-                @id, @profile, @name, @itemType, @parentId, @description,
+                @id, @profile, @name, @itemType, @parentId, @path, @description,
                 @createdAt, @createdBy, @modifiedAt, @modifiedBy,
                 @hasChildren, @childrenFetched, @permissions, @lastFetched
             )
@@ -97,6 +108,7 @@ export class LibraryCacheDB {
                 name = @name,
                 itemType = @itemType,
                 parentId = @parentId,
+                path = @path,
                 description = @description,
                 createdAt = @createdAt,
                 createdBy = @createdBy,
@@ -114,6 +126,7 @@ export class LibraryCacheDB {
             name: item.name,
             itemType: item.itemType,
             parentId: item.parentId || null,
+            path: item.path || null,
             description: item.description || null,
             createdAt: item.createdAt || null,
             createdBy: item.createdBy || null,
@@ -184,6 +197,19 @@ export class LibraryCacheDB {
     }
 
     /**
+     * Get all content items for this profile
+     */
+    getAllContentItems(): ContentItem[] {
+        const stmt = this.db.prepare(`
+            SELECT * FROM content_items
+            WHERE profile = ?
+        `);
+
+        const rows = stmt.all(this.profileName) as any[];
+        return rows.map(row => this.rowToContentItem(row));
+    }
+
+    /**
      * Check if a node's children have been fetched
      */
     areChildrenFetched(id: string): boolean {
@@ -207,6 +233,19 @@ export class LibraryCacheDB {
         `);
 
         stmt.run(fetched ? 1 : 0, new Date().toISOString(), id, this.profileName);
+    }
+
+    /**
+     * Delete all children of a parent node
+     * Used to clean up before re-caching fresh children from API
+     */
+    deleteChildren(parentId: string): void {
+        const stmt = this.db.prepare(`
+            DELETE FROM content_items
+            WHERE parentId = ? AND profile = ?
+        `);
+
+        stmt.run(parentId, this.profileName);
     }
 
     /**
@@ -379,10 +418,100 @@ export class LibraryCacheDB {
     }
 
     /**
+     * Get items by path prefix (e.g., all items under /Personal/Dashboards)
+     */
+    getItemsByPathPrefix(pathPrefix: string): ContentItem[] {
+        const stmt = this.db.prepare(`
+            SELECT * FROM content_items
+            WHERE profile = ?
+                AND path LIKE ?
+            ORDER BY path ASC
+        `);
+
+        const rows = stmt.all(this.profileName, pathPrefix + '%') as any[];
+        return rows.map(row => this.rowToContentItem(row));
+    }
+
+    /**
+     * Get item by exact path
+     */
+    getItemByPath(itemPath: string): ContentItem | null {
+        const stmt = this.db.prepare(`
+            SELECT * FROM content_items
+            WHERE profile = ? AND path = ?
+        `);
+
+        const row = stmt.get(this.profileName, itemPath) as any;
+        return row ? this.rowToContentItem(row) : null;
+    }
+
+    /**
+     * Search items by path pattern
+     */
+    searchByPath(pattern: string, limit: number = 50): ContentItem[] {
+        const stmt = this.db.prepare(`
+            SELECT * FROM content_items
+            WHERE profile = ? AND path LIKE ?
+            ORDER BY path ASC
+            LIMIT ?
+        `);
+
+        const rows = stmt.all(this.profileName, `%${pattern}%`, limit) as any[];
+        return rows.map(row => this.rowToContentItem(row));
+    }
+
+    /**
+     * Get all items at a specific depth in the hierarchy
+     * Depth 0 = root items (/Personal, /Global, etc.)
+     * Depth 1 = direct children of root (/Personal/Dashboards)
+     * etc.
+     */
+    getItemsByDepth(depth: number): ContentItem[] {
+        const stmt = this.db.prepare(`
+            SELECT * FROM content_items
+            WHERE profile = ?
+                AND path IS NOT NULL
+                AND (LENGTH(path) - LENGTH(REPLACE(path, '/', ''))) = ?
+            ORDER BY path ASC
+        `);
+
+        const rows = stmt.all(this.profileName, depth + 1) as any[];
+        return rows.map(row => this.rowToContentItem(row));
+    }
+
+    /**
      * Close the database connection
      */
     close(): void {
         this.db.close();
+    }
+
+    /**
+     * Calculate path for an item based on its parent chain
+     */
+    private calculatePath(item: ContentItem): string {
+        // If root or no parent, path is just the name with leading slash
+        if (!item.parentId || item.parentId === '0000000000000000') {
+            return '/' + item.name;
+        }
+
+        // Try to get parent and build path
+        try {
+            const parent = this.getContentItem(item.parentId);
+            if (!parent) {
+                // Orphaned item - warn and return simple path
+                console.warn(`[LibraryCacheDB] Orphaned item ${item.id} - parent ${item.parentId} not found`);
+                return '/Orphaned/' + item.name;
+            }
+
+            // Get or calculate parent path
+            const parentPath = parent.path || this.calculatePath(parent);
+            return parentPath + '/' + item.name;
+        } catch (error) {
+            // Error in parent lookup - return orphaned path
+            console.error(`[LibraryCacheDB] Error calculating path for ${item.id}:`, error);
+            return '/Orphaned/' + item.name;
+        }
     }
 
     /**
@@ -395,6 +524,7 @@ export class LibraryCacheDB {
             name: row.name,
             itemType: row.itemType,
             parentId: row.parentId,
+            path: row.path || undefined,
             description: row.description,
             createdAt: row.createdAt,
             createdBy: row.createdBy,

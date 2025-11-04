@@ -524,6 +524,9 @@ export class LibraryExplorerProvider implements vscode.TreeDataProvider<LibraryT
         db: LibraryCacheDB,
         timestamp: string
     ): void {
+        // Delete old children first to avoid orphaned entries
+        db.deleteChildren(parentId);
+
         const items: ContentItem[] = children.map(child => ({
             id: child.id,
             profile: profileName,
@@ -614,10 +617,14 @@ export class LibraryExplorerProvider implements vscode.TreeDataProvider<LibraryT
         db.upsertContentItem(folderItem);
 
         // Also cache with the actual ID if different
+        // NOTE: This hex ID entry should NOT have childrenFetched=true because
+        // children are stored with the alias as parentId, not the hex ID
         if (exported.id && exported.id !== aliasId) {
             db.upsertContentItem({
                 ...folderItem,
-                id: exported.id
+                id: exported.id,
+                childrenFetched: false,  // Children are linked to alias, not hex ID
+                hasChildren: false  // No children queryable by this hex ID
             });
         }
 

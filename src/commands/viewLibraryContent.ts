@@ -84,6 +84,15 @@ export async function viewLibraryContentCommand(
     if (!fs.existsSync(filePath)) {
         console.log(`[viewLibraryContent] File not found: ${filePath}`);
 
+        // Check if this is a special node that needs to be expanded first
+        const specialNodes = ['personal', 'global', 'global_admin', 'adminRecommended', 'installedApps'];
+        if (isSpecialNode || specialNodes.includes(contentId)) {
+            vscode.window.showWarningMessage(
+                `${contentName} has not been fetched yet. Please expand the node first to fetch its contents.`
+            );
+            return;
+        }
+
         // Content not cached - fetch it from API
         const result = await vscode.window.withProgress({
             location: vscode.ProgressLocation.Notification,
@@ -105,10 +114,10 @@ export async function viewLibraryContentCommand(
         content = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
     }
 
-    // Get library path from database and enrich with user emails
+    // Get library path from database (now using path field) and enrich with user emails
     const db = createLibraryCacheDB(profileDir, profileName);
-    const pathItems = db.getContentPath(contentId);
-    const libraryPath = pathItems.length > 0 ? '/' + pathItems.map(p => p.name).join('/') : '';
+    const item = db.getContentItem(contentId);
+    const libraryPath = item?.path || '';
 
     // Try to enrich createdBy and modifiedBy with user emails
     let createdByEmail: string | undefined;
